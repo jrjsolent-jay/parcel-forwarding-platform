@@ -1,0 +1,9 @@
+{
+  "install": "command -v pnpm >/dev/null 2>&1 || npm install -g pnpm; command -v supabase >/dev/null 2>&1 || npm install -g supabase@3.8.0; if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; elif [ -f package.json ]; then pnpm install; fi; if [ -f playwright.config.ts ] || [ -f playwright.config.js ] || [ -f playwright.config.mjs ]; then if pnpm exec playwright --version >/dev/null 2>&1; then pnpm exec playwright install chromium; fi; fi",
+  "terminals": [
+    {
+      "name": "Next.js Dev Server",
+      "command": "if [ -f package.json ] && node -e 'process.exit(require(\"./package.json\").scripts?.dev ? 0 : 1)' 2>/dev/null; then pnpm dev; else echo 'No dev script found yet; scaffold the Next.js app to start pnpm dev automatically.'; fi"
+    }
+  ]
+}
