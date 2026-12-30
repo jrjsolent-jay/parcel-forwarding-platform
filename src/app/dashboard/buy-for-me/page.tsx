@@ -18,7 +18,7 @@ export default async function BuyForMePage() {
           billing cards and automatically deliver into {session.suiteId}.
         </p>
       </div>
-      <BuyForMePanel initialRequests={requests} />
+      <BuyForMePanel initialRequests={requests} currentRole={session.role} />
     </div>
   );
 }

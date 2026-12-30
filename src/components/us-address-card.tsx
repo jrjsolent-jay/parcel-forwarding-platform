@@ -2,28 +2,30 @@
 
 import { useState } from "react";
 import { Check, Copy, MapPin } from "lucide-react";
-import { US_WAREHOUSE_ADDRESS } from "@/lib/domain/pricing";
+import { DEFAULT_BRAND_CONFIG, type BrandConfig } from "@/config/brand";
 
 interface UsAddressCardProps {
   customerName: string;
   suiteId: string;
+  brand?: BrandConfig;
 }
 
-export function UsAddressCard({ customerName, suiteId }: UsAddressCardProps) {
+export function UsAddressCard({
+  customerName,
+  suiteId,
+  brand = DEFAULT_BRAND_CONFIG,
+}: UsAddressCardProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const w = brand.warehouse;
 
   const fields = [
     { key: "name", label: "Full Name / Recipient", value: `${customerName}` },
-    {
-      key: "line1",
-      label: "Address Line 1",
-      value: US_WAREHOUSE_ADDRESS.streetLine1,
-    },
+    { key: "line1", label: "Address Line 1", value: w.streetLine1 },
     { key: "line2", label: "Address Line 2 (Suite ID)", value: suiteId },
-    { key: "city", label: "City", value: US_WAREHOUSE_ADDRESS.city },
-    { key: "state", label: "State", value: US_WAREHOUSE_ADDRESS.state },
-    { key: "zip", label: "ZIP / Postal Code", value: US_WAREHOUSE_ADDRESS.postalCode },
-    { key: "phone", label: "US Phone", value: US_WAREHOUSE_ADDRESS.phone },
+    { key: "city", label: "City", value: w.city },
+    { key: "state", label: "State", value: w.state },
+    { key: "zip", label: "ZIP / Postal Code", value: w.postalCode },
+    { key: "phone", label: "US Phone", value: w.phone },
   ];
 
   async function copyText(key: string, text: string) {
@@ -36,7 +38,7 @@ export function UsAddressCard({ customerName, suiteId }: UsAddressCardProps) {
     setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
   }
 
-  const fullFormatted = `${customerName}\n${US_WAREHOUSE_ADDRESS.streetLine1}\n${suiteId}\n${US_WAREHOUSE_ADDRESS.city}, ${US_WAREHOUSE_ADDRESS.state} ${US_WAREHOUSE_ADDRESS.postalCode}\n${US_WAREHOUSE_ADDRESS.country}\n${US_WAREHOUSE_ADDRESS.phone}`;
+  const fullFormatted = `${customerName}\n${w.streetLine1}\n${suiteId}\n${w.city}, ${w.state} ${w.postalCode}\n${w.country}\n${w.phone}`;
 
   return (
     <div className="card-surface overflow-hidden">
@@ -48,7 +50,7 @@ export function UsAddressCard({ customerName, suiteId }: UsAddressCardProps) {
           <div>
             <h2 className="text-sm font-bold">Your US Warehouse Address</h2>
             <p className="text-[11px] text-slate-300">
-              North Carolina Hub · Always include{" "}
+              {w.hubName} · Always include{" "}
               <span className="font-mono font-semibold text-white">{suiteId}</span>{" "}
               on Address Line 2
             </p>

@@ -1,18 +1,26 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  AlertTriangle,
   CheckCircle2,
   CreditCard,
+  FileText,
   Loader2,
   PackageCheck,
   Plane,
+  QrCode,
+  Receipt,
   ShieldCheck,
   Ship,
+  Tag,
+  X,
 } from "lucide-react";
 import {
   calculateFreightQuote,
+  calculateOverdueStorageFees,
   estimateRepackedMasterBox,
   formatMoney,
 } from "@/lib/domain/pricing";
@@ -20,9 +28,12 @@ import type {
   Consolidation,
   FreightMethod,
   FreightRateConfig,
+  PaymentMethodType,
   PhAddress,
+  PromoVoucher,
   WarehouseParcel,
 } from "@/lib/domain/types";
+import { QrCodeImage } from "./barcode-qr";
 import { StatusBadge } from "./status-badge";
 
 interface ConsolidationBuilderProps {
@@ -31,6 +42,16 @@ interface ConsolidationBuilderProps {
   rateConfig: FreightRateConfig;
   existingConsolidations: Consolidation[];
   isStripeLive: boolean;
+}
+
+interface QrModalState {
+  consolidationId: string;
+  referenceCode: string;
+  paymentMethodType: PaymentMethodType;
+  qrPayload: string;
+  amountCents: number;
+  amountPhpCents: number;
+  effectivePhpPerUsd: number;
 }
 
 export function ConsolidationBuilder({
@@ -53,8 +74,14 @@ export function ConsolidationBuilder({
   const [declaredOverrides, setDeclaredOverrides] = useState<
     Record<string, string>
   >({});
+  const [promoInput, setPromoInput] = useState("");
+  const [appliedVoucher, setAppliedVoucher] = useState<PromoVoucher | null>(
+    null,
+  );
+  const [promoMsg, setPromoMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [payingId, setPayingId] = useState<string | null>(null);
+  const [qrModal, setQrModal] = useState<QrModalState | null>(null);
   const [feedback, setFeedback] = useState<{
     type: "error" | "success";
     message: string;
@@ -67,6 +94,15 @@ export function ConsolidationBuilder({
   const selectedParcels = useMemo(
     () => storedParcels.filter((p) => selectedIds.includes(p.id)),
     [storedParcels, selectedIds],
+  );
+
+  const overdueSummary = useMemo(
+    () =>
+      calculateOverdueStorageFees(
+        selectedParcels,
+        rateConfig.overdueStoragePerDayCents,
+      ),
+    [selectedParcels, rateConfig.overdueStoragePerDayCents],
   );
 
   const customsItems = useMemo(
@@ -101,6 +137,7 @@ export function ConsolidationBuilder({
       calculateFreightQuote({
         actualWeightLbs: estimate.estimatedActualWeightLbs,
         overrideChargeableWeightLbs: estimate.estimatedChargeableWeightLbs,
+        overrideVolumeCbm: estimate.estimatedVolumeCbm,
         freightMethod: "AIR_EXPRESS",
         destinationRegion,
         rateConfig,
@@ -108,6 +145,8 @@ export function ConsolidationBuilder({
         includeInsurance: insurance,
         includeRepack: repack,
         includeShoeboxRemoval: removeShoeboxes,
+        overdueStorageCents: overdueSummary.overdueFeeCents,
+        promoVoucher: appliedVoucher,
       }),
     [
       estimate,
@@ -117,6 +156,8 @@ export function ConsolidationBuilder({
       insurance,
       repack,
       removeShoeboxes,
+      overdueSummary.overdueFeeCents,
+      appliedVoucher,
     ],
   );
 
@@ -125,6 +166,7 @@ export function ConsolidationBuilder({
       calculateFreightQuote({
         actualWeightLbs: estimate.estimatedActualWeightLbs,
         overrideChargeableWeightLbs: estimate.estimatedChargeableWeightLbs,
+        overrideVolumeCbm: estimate.estimatedVolumeCbm,
         freightMethod: "SEA_CARGO",
         destinationRegion,
         rateConfig,
@@ -132,6 +174,8 @@ export function ConsolidationBuilder({
         includeInsurance: insurance,
         includeRepack: repack,
         includeShoeboxRemoval: removeShoeboxes,
+        overdueStorageCents: overdueSummary.overdueFeeCents,
+        promoVoucher: appliedVoucher,
       }),
     [
       estimate,
@@ -141,10 +185,13 @@ export function ConsolidationBuilder({
       insurance,
       repack,
       removeShoeboxes,
+      overdueSummary.overdueFeeCents,
+      appliedVoucher,
     ],
   );
 
   const activeQuote = freightMethod === "AIR_EXPRESS" ? airQuote : seaQuote;
+  const customs = activeQuote.customsAssessment;
 
   function toggleParcel(id: string) {
     setSelectedIds((prev) =>
@@ -152,15 +199,64 @@ export function ConsolidationBuilder({
     );
   }
 
-  async function handleSubmitAndCheckout(payImmediately: boolean) {
-    if (selectedParcels.length === 0 || !selectedAddress) {
+  async function applyPromo() {
+    setPromoMsg(null);
+    if (!promoInput.trim()) {
+      setAppliedVoucher(null);
+      return;
+    }
+    const subtotal =
+      activeQuote.baseFreightCents +
+      activeQuote.handlingCents +
+      activeQuote.repackFeeCents +
+      activeQuote.shoeboxRemovalFeeCents;
+    const res = await fetch("/api/promos/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: promoInput.trim().toUpperCase(),
+        subtotalCents: subtotal,
+        freightMethod,
+      }),
+    });
+    const data = (await res.json()) as {
+      valid?: boolean;
+      code?: string;
+      description?: string;
+      discountCents?: number;
+      message?: string;
+    };
+    if (!res.ok || !data.valid) {
+      setAppliedVoucher(null);
+      setPromoMsg(data.message ?? "Invalid promo code.");
+      return;
+    }
+    setAppliedVoucher({
+      code: data.code!,
+      description: data.description ?? "",
+      discountType: "FIXED_CENTS",
+      discountValue: data.discountCents ?? 0,
+      minOrderCents: 0,
+      maxDiscountCents: null,
+      validMethods: "ALL",
+      active: true,
+      usesCount: 0,
+      maxUses: null,
+      expiresAt: null,
+    });
+    setPromoMsg(
+      `Applied ${data.code}: -${formatMoney(data.discountCents ?? 0, "USD")}`,
+    );
+  }
+
+  async function handleSubmit() {
+    if (selectedIds.length === 0 || !addressId) {
       setFeedback({
         type: "error",
-        message: "Select at least one stored parcel and a delivery address.",
+        message: "Select at least one parcel and a Philippine delivery address.",
       });
       return;
     }
-
     setSubmitting(true);
     setFeedback(null);
     try {
@@ -173,62 +269,84 @@ export function ConsolidationBuilder({
           repackOption: repack,
           insuranceOption: insurance,
           freightMethod,
-          destinationRegion: selectedAddress.region,
-          deliveryAddressId: selectedAddress.id,
+          destinationRegion,
+          deliveryAddressId: addressId,
+          promoCode: appliedVoucher?.code,
           customsItems,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error ?? "Failed to create consolidation.");
-      }
-
-      if (payImmediately) {
-        await triggerCheckout(data.consolidation.id);
+        setFeedback({
+          type: "error",
+          message: data.error ?? "Failed to create consolidation.",
+        });
         return;
       }
-
       setFeedback({
         type: "success",
-        message: `Created ${data.consolidation.referenceCode} and queued it for warehouse packing.`,
+        message: `Created ${data.consolidation.referenceCode}! You can now pay below via Stripe (USD) or PayMongo QRPh/GCash/Maya (PHP).`,
       });
+      setSelectedIds([]);
+      setAppliedVoucher(null);
+      setPromoInput("");
       router.refresh();
-    } catch (err) {
-      setFeedback({
-        type: "error",
-        message: err instanceof Error ? err.message : "Something went wrong.",
-      });
     } finally {
       setSubmitting(false);
     }
   }
 
-  async function triggerCheckout(consolidationId: string) {
-    setPayingId(consolidationId);
+  async function handlePay(
+    con: Consolidation,
+    provider: "STRIPE" | "PAYMONGO",
+    paymentMethodType: PaymentMethodType = provider === "PAYMONGO"
+      ? "QRPH"
+      : "CARD_USD",
+    simulateConfirm = false,
+  ) {
+    setPayingId(con.id);
     setFeedback(null);
     try {
       const res = await fetch("/api/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ consolidationId }),
+        body: JSON.stringify({
+          consolidationId: con.id,
+          provider,
+          paymentMethodType,
+          promoCode: con.promoCode ?? undefined,
+          simulateConfirm,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error ?? "Checkout failed.");
+        setFeedback({
+          type: "error",
+          message: data.error ?? "Checkout initialization failed.",
+        });
+        return;
       }
-
-      if (data.mode === "STRIPE" && data.checkoutUrl) {
+      if (data.mode === "PAYMONGO_DEMO_MODAL") {
+        setQrModal({
+          consolidationId: con.id,
+          referenceCode: data.referenceCode,
+          paymentMethodType: data.paymentMethodType,
+          qrPayload: data.qrPayload,
+          amountCents: data.amountCents,
+          amountPhpCents: data.amountPhpCents,
+          effectivePhpPerUsd: data.effectivePhpPerUsd,
+        });
+        return;
+      }
+      if (data.checkoutUrl) {
         window.location.href = data.checkoutUrl;
         return;
       }
-
-      router.push(data.redirectUrl ?? "/dashboard/shipments?checkout=demo_success");
-      router.refresh();
-    } catch (err) {
-      setFeedback({
-        type: "error",
-        message: err instanceof Error ? err.message : "Checkout failed.",
-      });
+      setQrModal(null);
+      if (data.redirectUrl) {
+        router.push(data.redirectUrl);
+        router.refresh();
+      }
     } finally {
       setPayingId(null);
     }
@@ -238,416 +356,604 @@ export function ConsolidationBuilder({
     <div className="space-y-6">
       {feedback && (
         <div
-          className={`rounded-xl border px-4 py-3 text-sm font-medium ${
+          className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-sm font-medium ${
             feedback.type === "error"
-              ? "border-rose-200 bg-rose-50 text-rose-800"
-              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+              ? "border-red-200 bg-red-50 text-red-900"
+              : "border-emerald-200 bg-emerald-50 text-emerald-900"
           }`}
         >
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
           {feedback.message}
         </div>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-12">
-        {/* Left: Parcel Selector + Options + Customs */}
-        <div className="space-y-5 lg:col-span-7">
+      {/* Interactive Simulated PayMongo QRPh Modal */}
+      {qrModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between">
+              <div>
+                <span className="rounded-full bg-cyan-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-[#0e7490] uppercase">
+                  PayMongo PHP Fallback · {qrModal.paymentMethodType}
+                </span>
+                <h3 className="mt-2 text-lg font-bold text-[#0f223d]">
+                  Scan to Pay via {qrModal.paymentMethodType}
+                </h3>
+                <p className="text-xs text-[#5b6472]">
+                  {qrModal.referenceCode} · FX ₱
+                  {qrModal.effectivePhpPerUsd.toFixed(2)}/USD
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrModal(null)}
+                className="cursor-pointer rounded-lg p-1 text-[#5b6472] hover:bg-[#f2f0ea]"
+                aria-label="Close modal"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="my-5 flex flex-col items-center rounded-xl border border-[#e4e1d9] bg-[#faf9f6] p-5">
+              <QrCodeImage
+                value={qrModal.qrPayload}
+                size={180}
+                alt="QRPh payment code"
+              />
+              <div className="mt-3 font-mono text-2xl font-extrabold text-[#0f223d]">
+                {formatMoney(qrModal.amountPhpCents, "PHP")}
+              </div>
+              <div className="font-mono text-xs text-[#5b6472]">
+                ({formatMoney(qrModal.amountCents, "USD")} USD equivalent)
+              </div>
+              <p className="mt-2 text-center text-[11px] text-[#7c8594]">
+                Compatible with GCash, Maya, BPI, BDO, UnionBank, and all QRPh apps.
+                Simulated confirmation runs when live PayMongo keys are absent.
+              </p>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setQrModal(null)}
+                className="flex-1 cursor-pointer rounded-lg border border-[#e4e1d9] py-2.5 text-xs font-semibold text-[#3d4654]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={payingId !== null}
+                onClick={() => {
+                  const con = existingConsolidations.find(
+                    (c) => c.id === qrModal.consolidationId,
+                  );
+                  if (con) {
+                    void handlePay(
+                      con,
+                      "PAYMONGO",
+                      qrModal.paymentMethodType,
+                      true,
+                    );
+                  }
+                }}
+                className="flex-1 cursor-pointer rounded-lg bg-[#0e7490] py-2.5 text-xs font-bold text-white hover:bg-[#0b5e75]"
+              >
+                {payingId ? "Settling…" : "Simulate QRPh Paid ✓"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Builder Grid */}
+      <div className="grid gap-6 lg:grid-cols-3">
+        <div className="space-y-5 lg:col-span-2">
+          {/* Parcel Selection */}
           <div className="card-surface p-5">
-            <h2 className="text-sm font-bold text-[#0f223d]">
+            <h2 className="text-base font-bold text-[#0f223d]">
               1. Select Stored Parcels ({selectedIds.length} selected)
             </h2>
             {storedParcels.length === 0 ? (
-              <p className="mt-3 rounded-xl bg-[#f7f6f2] p-4 text-sm text-[#5b6472]">
-                All available parcels are already in consolidation or shipped.
-                Log a new parcel via Warehouse Intake to test adding more!
+              <p className="mt-3 text-sm text-[#5b6472]">
+                No parcels currently in STORED status. Log a parcel in Warehouse Intake first.
               </p>
             ) : (
               <div className="mt-3 space-y-2.5">
-                {storedParcels.map((parcel) => {
-                  const checked = selectedIds.includes(parcel.id);
+                {storedParcels.map((p) => {
+                  const checked = selectedIds.includes(p.id);
                   return (
-                    <label
-                      key={parcel.id}
-                      className={`flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 transition ${
+                    <div
+                      key={p.id}
+                      className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 transition ${
                         checked
-                          ? "border-[#d95d24] bg-orange-50/40"
-                          : "border-[#e4e1d9] bg-white hover:bg-[#faf9f6]"
+                          ? "border-[#0f223d] bg-[#faf9f6]"
+                          : "border-[#e4e1d9] bg-white"
                       }`}
                     >
-                      <div className="flex items-start gap-3">
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3">
                         <input
                           type="checkbox"
                           checked={checked}
-                          onChange={() => toggleParcel(parcel.id)}
-                          className="mt-1 h-4 w-4 accent-[#d95d24]"
+                          onChange={() => toggleParcel(p.id)}
+                          className="mt-1 h-4 w-4 rounded accent-[#d95d24]"
                         />
-                        <div>
-                          <div className="text-sm font-semibold text-[#0f223d]">
-                            {parcel.merchantName} — {parcel.description}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-bold text-[#0f223d]">
+                              {p.merchantName}
+                            </span>
+                            <span className="font-mono text-[11px] text-[#5b6472]">
+                              {p.trackingNumber}
+                            </span>
+                            {p.isSeaCargoOnly && (
+                              <span className="rounded bg-cyan-50 px-1.5 py-0.5 text-[10px] font-bold text-cyan-800">
+                                Sea Only
+                              </span>
+                            )}
                           </div>
-                          <div className="mt-0.5 font-mono text-xs text-[#5b6472]">
-                            {parcel.rackBinCode} · {parcel.lengthIn}×
-                            {parcel.widthIn}×{parcel.heightIn}&quot; ·{" "}
-                            {parcel.chargeableWeightLbs.toFixed(2)} lbs
-                            chargeable
+                          <div className="truncate text-xs text-[#5b6472]">
+                            {p.description}
+                          </div>
+                          <div className="mt-1 font-mono text-[11px] text-[#7c8594]">
+                            Actual: {p.actualWeightLbs} lb · Vol:{" "}
+                            {p.volumetricWeightLbs} lb · Chg:{" "}
+                            <strong className="text-[#0f223d]">
+                              {p.chargeableWeightLbs} lb
+                            </strong>
                           </div>
                         </div>
-                      </div>
-                      <div className="text-right">
-                        <span className="font-numeric text-xs font-semibold text-[#0f223d]">
-                          {formatMoney(parcel.declaredValueCents)}
-                        </span>
-                      </div>
-                    </label>
+                      </label>
+                      {checked && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] text-[#5b6472]">
+                            Declared $
+                          </span>
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            value={
+                              declaredOverrides[p.id] ??
+                              String(p.declaredValueCents / 100)
+                            }
+                            onChange={(e) =>
+                              setDeclaredOverrides((prev) => ({
+                                ...prev,
+                                [p.id]: e.target.value,
+                              }))
+                            }
+                            className="w-20 rounded-md border border-[#e4e1d9] bg-white px-2 py-1 font-mono text-xs"
+                          />
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
             )}
           </div>
 
-          <div className="card-surface p-5">
-            <h2 className="text-sm font-bold text-[#0f223d]">
-              2. Repack, Value-Added Services &amp; PH Address
+          {/* PH Customs PHP 10,000 De Minimis Alert */}
+          {selectedIds.length > 0 && (
+            <div
+              className={`rounded-2xl border p-4 text-xs ${
+                customs.exceedsDeMinimis
+                  ? "border-amber-300 bg-amber-50 text-amber-950"
+                  : "border-emerald-200 bg-emerald-50 text-emerald-950"
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                {customs.exceedsDeMinimis ? (
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                ) : (
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                )}
+                <div className="flex-1">
+                  <div className="font-bold">
+                    {customs.exceedsDeMinimis
+                      ? `Exceeds PHP ${rateConfig.bocDeMinimisPhp.toLocaleString("en-PH")} BOC De Minimis Threshold`
+                      : `De Minimis Duty-Free Qualified (≤ PHP ${rateConfig.bocDeMinimisPhp.toLocaleString("en-PH")})`}
+                  </div>
+                  <p className="mt-1">{customs.explanation}</p>
+                  <div className="mt-2 flex flex-wrap gap-4 font-mono text-[11px]">
+                    <span>
+                      Declared FOB:{" "}
+                      <strong>
+                        {formatMoney(customs.declaredValueUsdCents, "USD")} (
+                        {formatMoney(customs.declaredValuePhpCents, "PHP")})
+                      </strong>
+                    </span>
+                    {customs.exceedsDeMinimis && (
+                      <>
+                        <span>
+                          Est. Duty:{" "}
+                          <strong>
+                            {formatMoney(customs.estimatedDutyCents, "USD")}
+                          </strong>
+                        </span>
+                        <span>
+                          Est. 12% VAT:{" "}
+                          <strong>
+                            {formatMoney(customs.estimatedVatCents, "USD")}
+                          </strong>
+                        </span>
+                        <span>
+                          Brokerage:{" "}
+                          <strong>
+                            {formatMoney(customs.brokerageFeeCents, "USD")}
+                          </strong>
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Options & Delivery Address */}
+          <div className="card-surface space-y-4 p-5">
+            <h2 className="text-base font-bold text-[#0f223d]">
+              2. Packing Options &amp; PH Delivery Hub
             </h2>
-
-            <div className="mt-3 grid gap-3 sm:grid-cols-3">
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#e4e1d9] bg-[#faf9f6] p-3">
-                <input
-                  type="checkbox"
-                  checked={repack}
-                  onChange={(e) => setRepack(e.target.checked)}
-                  className="mt-0.5 accent-[#d95d24]"
-                />
-                <div className="text-xs">
-                  <div className="font-semibold text-[#0f223d]">
-                    Consolidate &amp; Repack
+            <div className="grid gap-3 sm:grid-cols-3">
+              {[
+                {
+                  checked: repack,
+                  onChange: setRepack,
+                  title: "Consolidate & Repack",
+                  fee: formatMoney(rateConfig.repackFeeCents, "USD"),
+                },
+                {
+                  checked: removeShoeboxes,
+                  onChange: setRemoveShoeboxes,
+                  title: "Remove Shoeboxes",
+                  fee: formatMoney(rateConfig.shoeboxRemovalFeeCents, "USD"),
+                },
+                {
+                  checked: insurance,
+                  onChange: setInsurance,
+                  title: `Cargo Protection (${(rateConfig.insuranceRateBps / 100).toFixed(1)}%)`,
+                  fee: formatMoney(activeQuote.insuranceCents, "USD"),
+                },
+              ].map((opt) => (
+                <label
+                  key={opt.title}
+                  className={`flex cursor-pointer flex-col justify-between rounded-xl border p-3 ${
+                    opt.checked
+                      ? "border-[#d95d24] bg-orange-50/40"
+                      : "border-[#e4e1d9]"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-xs font-bold text-[#0f223d]">
+                      {opt.title}
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={opt.checked}
+                      onChange={(e) => opt.onChange(e.target.checked)}
+                      className="accent-[#d95d24]"
+                    />
                   </div>
-                  <div className="text-[#5b6472]">
-                    +{formatMoney(rateConfig.repackFeeCents)} · cuts air void
-                  </div>
-                </div>
-              </label>
-
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#e4e1d9] bg-[#faf9f6] p-3">
-                <input
-                  type="checkbox"
-                  checked={removeShoeboxes}
-                  onChange={(e) => setRemoveShoeboxes(e.target.checked)}
-                  className="mt-0.5 accent-[#d95d24]"
-                />
-                <div className="text-xs">
-                  <div className="font-semibold text-[#0f223d]">
-                    Remove Shoeboxes
-                  </div>
-                  <div className="text-[#5b6472]">
-                    +{formatMoney(rateConfig.shoeboxRemovalFeeCents)} · saves
-                    vol. wt
-                  </div>
-                </div>
-              </label>
-
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#e4e1d9] bg-[#faf9f6] p-3">
-                <input
-                  type="checkbox"
-                  checked={insurance}
-                  onChange={(e) => setInsurance(e.target.checked)}
-                  className="mt-0.5 accent-[#d95d24]"
-                />
-                <div className="text-xs">
-                  <div className="font-semibold text-[#0f223d]">
-                    Cargo Protection
-                  </div>
-                  <div className="text-[#5b6472]">
-                    {(rateConfig.insuranceRateBps / 100).toFixed(1)}% of
-                    declared
-                  </div>
-                </div>
-              </label>
+                  <span className="mt-2 font-mono text-[11px] font-semibold text-[#5b6472]">
+                    +{opt.fee}
+                  </span>
+                </label>
+              ))}
             </div>
 
-            <div className="mt-4">
-              <label className="block text-xs font-semibold text-[#3d4654]">
-                Philippine Delivery Address
-              </label>
+            <div>
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-[#0f223d]">
+                  Philippine Delivery Address
+                </label>
+                <Link
+                  href="/dashboard/addresses"
+                  className="text-xs font-semibold text-[#d95d24] hover:underline"
+                >
+                  Manage addresses →
+                </Link>
+              </div>
               <select
                 value={addressId}
                 onChange={(e) => setAddressId(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-[#d6d2c8] bg-white px-3 py-2 text-sm text-[#0f223d] outline-none focus:border-[#d95d24]"
+                className="mt-1 w-full rounded-lg border border-[#e4e1d9] bg-[#faf9f6] px-3 py-2 text-sm"
               >
-                {addresses.map((addr) => (
-                  <option key={addr.id} value={addr.id}>
-                    {addr.label} — {addr.city}, {addr.province} (
-                    {addr.region === "METRO_MANILA"
-                      ? "Metro Manila"
-                      : "Provincial"}
-                    )
+                {addresses.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.label} — {a.city}, {a.province} ({a.region === "METRO_MANILA" ? "Metro Manila Rate" : "Provincial Rate"})
                   </option>
                 ))}
               </select>
             </div>
-          </div>
 
-          <div className="card-surface p-5">
-            <h2 className="text-sm font-bold text-[#0f223d]">
-              3. Customs Declaration Values (USD)
-            </h2>
-            <p className="mt-1 text-xs text-[#5b6472]">
-              Declared total:{" "}
-              <span className="font-numeric font-bold text-[#0f223d]">
-                {formatMoney(totalDeclaredCents)}
-              </span>{" "}
-              (PHP De Minimis threshold is approx. ₱10,000 / ~
-              {formatMoney(Math.round((10000 / rateConfig.phpPerUsd) * 100))})
-            </p>
-            <div className="mt-3 space-y-2.5">
-              {selectedParcels.map((parcel) => (
-                <div
-                  key={parcel.id}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-[#eeece6] bg-[#faf9f6] px-3.5 py-2.5"
-                >
-                  <div className="min-w-0 flex-1 text-xs font-medium text-[#0f223d]">
-                    <div className="truncate">
-                      {parcel.merchantName} — {parcel.description}
+            {/* Freight Mode Selection */}
+            <div className="grid gap-3 sm:grid-cols-2">
+              {[
+                {
+                  mode: "AIR_EXPRESS" as const,
+                  title: "Air Express",
+                  icon: Plane,
+                  quote: airQuote,
+                  accent: "#d95d24",
+                },
+                {
+                  mode: "SEA_CARGO" as const,
+                  title: "Sea Cargo",
+                  icon: Ship,
+                  quote: seaQuote,
+                  accent: "#0e7490",
+                },
+              ].map(({ mode, title, icon: Icon, quote }) => {
+                const active = freightMethod === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setFreightMethod(mode)}
+                    className={`flex cursor-pointer flex-col rounded-xl border-2 p-4 text-left transition ${
+                      active
+                        ? "border-[#0f223d] bg-[#0f223d] text-white"
+                        : "border-[#e4e1d9] bg-white text-[#0f223d] hover:border-[#0f223d]/40"
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 text-sm font-bold">
+                        <Icon className="h-4 w-4" />
+                        {title}
+                      </span>
+                      <span className="font-mono text-base font-extrabold">
+                        {formatMoney(quote.totalCents, "USD")}
+                      </span>
                     </div>
-                  </div>
-                  <label className="flex items-center gap-1.5 text-xs">
-                    <span className="text-[#5b6472]">$</span>
-                    <input
-                      type="number"
-                      min="1"
-                      step="1"
-                      value={
-                        declaredOverrides[parcel.id] ??
-                        String(Math.round(parcel.declaredValueCents / 100))
-                      }
-                      onChange={(e) =>
-                        setDeclaredOverrides((prev) => ({
-                          ...prev,
-                          [parcel.id]: e.target.value,
-                        }))
-                      }
-                      className="font-numeric w-24 rounded-md border border-[#d6d2c8] bg-white px-2 py-1 text-right text-xs font-semibold text-[#0f223d]"
-                    />
-                  </label>
-                </div>
-              ))}
+                    <div
+                      className={`mt-1 flex w-full items-center justify-between text-[11px] ${
+                        active ? "text-slate-300" : "text-[#5b6472]"
+                      }`}
+                    >
+                      <span>{quote.transitDays}</span>
+                      <span className="font-mono">
+                        ≈ {formatMoney(quote.totalPhpCents, "PHP")}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
 
-        {/* Right: Side-by-side Live Quote & Checkout */}
-        <div className="space-y-5 lg:col-span-5">
-          <div className="card-surface sticky top-6 p-5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-[#0f223d]">
-                Live Shipping Estimate
-              </h2>
-              {estimate.savedWeightLbs > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                  <PackageCheck className="h-3.5 w-3.5" />
-                  Est. -{estimate.savedWeightLbs.toFixed(2)} lbs saved
+        {/* Summary & Promo Sidebar */}
+        <div className="space-y-4">
+          <div className="card-surface p-5">
+            <h2 className="text-base font-bold text-[#0f223d]">
+              Estimated Quote Breakdown
+            </h2>
+            <div className="mt-3 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-[#5b6472]">Original Combined Weight</span>
+                <span className="font-mono">
+                  {estimate.originalChargeableWeightLbs.toFixed(2)} lb
                 </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#5b6472]">Est. Repacked Weight</span>
+                <span className="font-mono font-bold text-[#0f223d]">
+                  {estimate.estimatedChargeableWeightLbs.toFixed(2)} lb
+                </span>
+              </div>
+              <div className="flex justify-between text-emerald-700">
+                <span>Est. Weight Savings</span>
+                <span className="font-mono font-bold">
+                  -{estimate.savedWeightLbs.toFixed(2)} lb
+                </span>
+              </div>
+              {freightMethod === "SEA_CARGO" && (
+                <div className="flex justify-between text-[#0e7490]">
+                  <span>Est. Ocean Volume</span>
+                  <span className="font-mono">
+                    {estimate.estimatedVolumeCbm.toFixed(4)} CBM
+                  </span>
+                </div>
               )}
-            </div>
-
-            <div className="mt-3 grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setFreightMethod("AIR_EXPRESS")}
-                className={`cursor-pointer rounded-xl border p-3.5 text-left transition ${
-                  freightMethod === "AIR_EXPRESS"
-                    ? "border-[#d95d24] bg-orange-50/60"
-                    : "border-[#e4e1d9] bg-white hover:bg-[#faf9f6]"
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#d95d24] uppercase">
-                  <Plane className="h-3.5 w-3.5" />
-                  Air Express
-                </div>
-                <div className="font-numeric mt-2 text-lg font-bold text-[#0f223d]">
-                  {formatMoney(airQuote.totalCents)}
-                </div>
-                <div className="text-[11px] text-[#5b6472]">
-                  {airQuote.transitDays}
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setFreightMethod("SEA_CARGO")}
-                className={`cursor-pointer rounded-xl border p-3.5 text-left transition ${
-                  freightMethod === "SEA_CARGO"
-                    ? "border-[#0e7490] bg-cyan-50/60"
-                    : "border-[#e4e1d9] bg-white hover:bg-[#faf9f6]"
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#0e7490] uppercase">
-                  <Ship className="h-3.5 w-3.5" />
-                  Sea Cargo
-                </div>
-                <div className="font-numeric mt-2 text-lg font-bold text-[#0f223d]">
-                  {formatMoney(seaQuote.totalCents)}
-                </div>
-                <div className="text-[11px] text-[#5b6472]">
-                  {seaQuote.transitDays}
-                </div>
-              </button>
-            </div>
-
-            <dl className="mt-4 space-y-2 border-t border-[#eeece6] pt-4 text-xs">
+              <hr className="border-[#e4e1d9]" />
               <div className="flex justify-between">
-                <dt className="text-[#5b6472]">Original combined weight</dt>
-                <dd className="font-numeric line-through text-[#7c8594]">
-                  {estimate.originalChargeableWeightLbs.toFixed(2)} lbs
-                </dd>
+                <span className="text-[#5b6472]">
+                  Base Freight ({activeQuote.billedWeightLbs.toFixed(2)} lb billed)
+                </span>
+                <span className="font-mono">
+                  {formatMoney(activeQuote.baseFreightCents, "USD")}
+                </span>
               </div>
               <div className="flex justify-between">
-                <dt className="text-[#5b6472]">Est. repacked chargeable</dt>
-                <dd className="font-numeric font-semibold text-[#0f223d]">
-                  {activeQuote.billedWeightLbs.toFixed(2)} lbs
-                </dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-[#5b6472]">Base freight</dt>
-                <dd className="font-numeric text-[#0f223d]">
-                  {formatMoney(activeQuote.baseFreightCents)}
-                </dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-[#5b6472]">
-                  Handling + repack + shoeboxes
-                </dt>
-                <dd className="font-numeric text-[#0f223d]">
+                <span className="text-[#5b6472]">Handling &amp; Repack</span>
+                <span className="font-mono">
                   {formatMoney(
                     activeQuote.handlingCents +
                       activeQuote.repackFeeCents +
                       activeQuote.shoeboxRemovalFeeCents,
+                    "USD",
                   )}
-                </dd>
+                </span>
               </div>
-              <div className="flex justify-between">
-                <dt className="text-[#5b6472]">Cargo protection</dt>
-                <dd className="font-numeric text-[#0f223d]">
-                  {formatMoney(activeQuote.insuranceCents)}
-                </dd>
-              </div>
-              <div className="flex justify-between border-t border-[#e4e1d9] pt-2.5 text-sm font-bold">
-                <dt className="text-[#0f223d]">Estimated Total</dt>
-                <dd className="text-right">
-                  <div className="font-numeric text-[#0f223d]">
-                    {formatMoney(activeQuote.totalCents)}
+              {activeQuote.insuranceCents > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-[#5b6472]">Cargo Protection</span>
+                  <span className="font-mono">
+                    {formatMoney(activeQuote.insuranceCents, "USD")}
+                  </span>
+                </div>
+              )}
+              {activeQuote.overdueStorageCents > 0 && (
+                <div className="flex justify-between text-amber-800">
+                  <span>Overdue Storage ({overdueSummary.overdueDays}d)</span>
+                  <span className="font-mono">
+                    {formatMoney(activeQuote.overdueStorageCents, "USD")}
+                  </span>
+                </div>
+              )}
+              {activeQuote.discountCents > 0 && (
+                <div className="flex justify-between text-emerald-700">
+                  <span>Promo ({activeQuote.promoCode})</span>
+                  <span className="font-mono font-bold">
+                    -{formatMoney(activeQuote.discountCents, "USD")}
+                  </span>
+                </div>
+              )}
+              <hr className="border-[#e4e1d9]" />
+              <div className="flex items-end justify-between pt-1">
+                <span className="font-bold text-[#0f223d]">Total Due</span>
+                <div className="text-right font-mono">
+                  <div className="text-xl font-extrabold text-[#0f223d]">
+                    {formatMoney(activeQuote.totalCents, "USD")}
                   </div>
-                  <div className="font-numeric text-[11px] font-medium text-[#5b6472]">
-                    ≈ {formatMoney(activeQuote.totalPhpCents, "PHP")}
+                  <div className="text-[11px] font-semibold text-[#0e7490]">
+                    {formatMoney(activeQuote.totalPhpCents, "PHP")} (FX ₱
+                    {activeQuote.effectivePhpPerUsd.toFixed(2)})
                   </div>
-                </dd>
+                </div>
               </div>
-            </dl>
-
-            <div className="mt-5 space-y-2.5">
-              <button
-                type="button"
-                disabled={submitting || selectedIds.length === 0}
-                onClick={() => handleSubmitAndCheckout(true)}
-                className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#d95d24] px-4 py-3 text-sm font-bold text-white transition hover:bg-[#be4d1a] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {submitting || payingId ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <CreditCard className="h-4 w-4" />
-                )}
-                {isStripeLive
-                  ? "Consolidate & Pay via Stripe"
-                  : "Consolidate & Demo Checkout"}
-              </button>
-              <button
-                type="button"
-                disabled={submitting || selectedIds.length === 0}
-                onClick={() => handleSubmitAndCheckout(false)}
-                className="w-full cursor-pointer rounded-xl border border-[#d6d2c8] bg-white px-4 py-2.5 text-xs font-semibold text-[#0f223d] transition hover:bg-[#f0eee8] disabled:opacity-50"
-              >
-                Queue for Warehouse Repacking First
-              </button>
             </div>
 
-            <div className="mt-3 flex items-center justify-center gap-1.5 text-[11px] text-[#7c8594]">
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-              {isStripeLive
-                ? "Prices recomputed server-side before Stripe Checkout"
-                : "Demo fallback settles instantly & generates an AWB"}
+            {/* Promo Code Input */}
+            <div className="mt-4 border-t border-[#e4e1d9] pt-4">
+              <label className="flex items-center gap-1 text-[11px] font-semibold text-[#5b6472]">
+                <Tag className="h-3 w-3 text-[#d95d24]" />
+                Promo / Referral Code (try WELCOME5, AIR10, SEASAVE10)
+              </label>
+              <div className="mt-1.5 flex gap-2">
+                <input
+                  value={promoInput}
+                  onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
+                  placeholder="WELCOME5"
+                  className="min-w-0 flex-1 rounded-lg border border-[#e4e1d9] bg-[#faf9f6] px-2.5 py-1.5 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={applyPromo}
+                  className="cursor-pointer rounded-lg border border-[#0f223d] px-3 py-1.5 text-xs font-semibold text-[#0f223d] hover:bg-[#f2f0ea]"
+                >
+                  Apply
+                </button>
+              </div>
+              {promoMsg && (
+                <p className="mt-1 text-[11px] font-medium text-[#0e7490]">
+                  {promoMsg}
+                </p>
+              )}
             </div>
+
+            <button
+              type="button"
+              disabled={submitting || selectedIds.length === 0}
+              onClick={handleSubmit}
+              className="mt-5 flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#d95d24] py-3 text-sm font-bold text-white transition hover:bg-[#be4d1a] disabled:opacity-50"
+            >
+              {submitting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <PackageCheck className="h-4 w-4" />
+              )}
+              Request Consolidation
+            </button>
           </div>
         </div>
       </div>
 
-      {/* Existing Consolidations Table */}
+      {/* Existing Consolidations — Dual Payment Checkout */}
       <div className="card-surface overflow-hidden">
-        <div className="border-b border-[#e4e1d9] px-5 py-4">
-          <h2 className="text-sm font-bold text-[#0f223d]">
-            Your Consolidations
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e4e1d9] px-5 py-4">
+          <h2 className="text-base font-bold text-[#0f223d]">
+            My Consolidations &amp; Dual Checkout (USD + PHP QRPh)
           </h2>
+          <span className="text-[11px] text-[#5b6472]">
+            Stripe: {isStripeLive ? "LIVE" : "Demo Fallback"} · PayMongo: QRPh /
+            GCash / Maya
+          </span>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-[#e4e1d9] bg-[#faf9f6] text-[10px] font-bold tracking-wider text-[#5b6472] uppercase">
-              <tr>
-                <th className="px-5 py-3">Reference</th>
-                <th className="px-4 py-3">Method</th>
-                <th className="px-4 py-3">Parcels</th>
-                <th className="px-4 py-3">Weight Saved</th>
-                <th className="px-4 py-3">Total</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-5 py-3 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#eeece6]">
-              {existingConsolidations.map((con) => {
-                const canPay =
-                  con.status === "REQUESTED" ||
-                  con.status === "READY_FOR_DISPATCH";
-                return (
-                  <tr key={con.id} className="hover:bg-[#faf9f6]">
-                    <td className="px-5 py-3 font-mono font-bold text-[#0f223d]">
+        <div className="divide-y divide-[#e4e1d9]">
+          {existingConsolidations.map((con) => {
+            const payable =
+              con.status === "REQUESTED" || con.status === "READY_FOR_DISPATCH";
+            return (
+              <div
+                key={con.id}
+                className="flex flex-wrap items-center justify-between gap-4 px-5 py-4"
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-sm font-bold text-[#0f223d]">
                       {con.referenceCode}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-[#3d4654]">
-                      {con.freightMethod === "AIR_EXPRESS"
-                        ? "Air Express"
-                        : "Sea Cargo"}
-                    </td>
-                    <td className="px-4 py-3 font-numeric">
-                      {con.parcelIds.length}
-                    </td>
-                    <td className="px-4 py-3 font-numeric text-emerald-700">
-                      -{con.savedWeightLbs.toFixed(2)} lbs
-                    </td>
-                    <td className="px-4 py-3 font-numeric font-semibold text-[#0f223d]">
-                      {formatMoney(con.totalCents)}
-                    </td>
-                    <td className="px-4 py-3">
-                      <StatusBadge status={con.status} />
-                    </td>
-                    <td className="px-5 py-3 text-right">
-                      {canPay ? (
-                        <button
-                          type="button"
-                          disabled={payingId === con.id}
-                          onClick={() => triggerCheckout(con.id)}
-                          className="cursor-pointer rounded-lg bg-[#0f223d] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#1d3659] disabled:opacity-50"
-                        >
-                          {payingId === con.id ? "Processing..." : "Pay Now"}
-                        </button>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Dispatched
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                    </span>
+                    <StatusBadge status={con.status} />
+                    <span className="rounded bg-[#f2f0ea] px-2 py-0.5 font-mono text-[10px] font-semibold">
+                      {con.freightMethod === "AIR_EXPRESS" ? "AIR" : "SEA"}
+                    </span>
+                    {con.exceedsDeMinimis && (
+                      <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                        &gt;₱10k Formal BOC
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-[#5b6472]">
+                    {con.masterChargeableWeightLbs.toFixed(2)} lbs (saved{" "}
+                    {con.savedWeightLbs.toFixed(2)} lbs) →{" "}
+                    {con.deliveryAddress.city}, {con.deliveryAddress.province}
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Link
+                      href={`/documents/invoice/${con.id}`}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0e7490] hover:underline"
+                    >
+                      <FileText className="h-3 w-3" />
+                      BOC Invoice
+                    </Link>
+                    <Link
+                      href={`/warehouse/labels/consolidation/${con.id}`}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5b6472] hover:underline"
+                    >
+                      <Receipt className="h-3 w-3" />
+                      4×6 Waybill
+                    </Link>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="mr-2 text-right font-mono">
+                    <div className="text-sm font-extrabold text-[#0f223d]">
+                      {formatMoney(con.totalCents, "USD")}
+                    </div>
+                    <div className="text-[11px] text-[#0e7490]">
+                      {formatMoney(con.totalPhpCents, "PHP")}
+                    </div>
+                  </div>
+                  {payable && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={payingId === con.id}
+                        onClick={() => handlePay(con, "STRIPE", "CARD_USD")}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#0f223d] px-3 py-2 text-xs font-semibold text-white hover:bg-[#1d3659]"
+                      >
+                        <CreditCard className="h-3.5 w-3.5" />
+                        Pay USD
+                      </button>
+                      <button
+                        type="button"
+                        disabled={payingId === con.id}
+                        onClick={() => handlePay(con, "PAYMONGO", "QRPH")}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#0e7490] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0b5e75]"
+                      >
+                        <QrCode className="h-3.5 w-3.5" />
+                        QRPh / GCash
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>

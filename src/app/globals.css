@@ -39,3 +39,38 @@ body {
     box-shadow: 0 1px 2px rgba(15, 34, 61, 0.04);
   }
 }
+
+/* ============================================================================
+ * Print Stylesheets: 4x6" Thermal Labels & Commercial Invoices / Receipts
+ * ============================================================================ */
+@media print {
+  @page {
+    margin: 0.25in;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .thermal-label-4x6 {
+    width: 4in !important;
+    min-height: 6in !important;
+    border: 2px solid #000000 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    margin: 0 auto !important;
+    page-break-inside: avoid;
+    page-break-after: always;
+  }
+
+  .print-doc {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+  }
+}

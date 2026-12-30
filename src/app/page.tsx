@@ -11,7 +11,7 @@ import {
   ShoppingCart,
   Truck,
 } from "lucide-react";
-import { getRateConfig, isDemoMode } from "@/lib/data/store";
+import { getBrandSettings, getRateConfig, isDemoMode } from "@/lib/data/store";
 import { formatMoney } from "@/lib/domain/pricing";
 import { ShippingCalculator } from "@/components/shipping-calculator";
 
@@ -50,6 +50,7 @@ const STEPS = [
 
 export default function LandingPage() {
   const rateConfig = getRateConfig();
+  const brand = getBrandSettings();
   const demo = isDemoMode();
 
   return (
@@ -63,30 +64,42 @@ export default function LandingPage() {
             </div>
             <div>
               <span className="text-lg font-extrabold tracking-tight text-[#0f223d]">
-                ManilaPort
+                {brand.brandName}
               </span>
             </div>
           </Link>
 
-          <nav className="hidden items-center gap-7 text-sm font-medium text-[#3d4654] md:flex">
-            <a href="#how-it-works" className="transition hover:text-[#0f223d]">
-              How it works
-            </a>
-            <a href="#calculator" className="transition hover:text-[#0f223d]">
-              Shipping Calculator
-            </a>
+          <nav className="hidden items-center gap-6 text-sm font-medium text-[#3d4654] md:flex">
+            <Link href="/track" className="transition hover:text-[#0f223d]">
+              Track
+            </Link>
+            <Link href="/rates" className="transition hover:text-[#0f223d]">
+              Rates
+            </Link>
+            <Link
+              href="/prohibited-items"
+              className="transition hover:text-[#0f223d]"
+            >
+              Prohibited Items
+            </Link>
+            <Link href="/faq" className="transition hover:text-[#0f223d]">
+              FAQ
+            </Link>
             <Link
               href="/warehouse/intake"
               className="transition hover:text-[#0f223d]"
             >
               Warehouse Ops
             </Link>
-            <Link href="/admin" className="transition hover:text-[#0f223d]">
-              Admin
-            </Link>
           </nav>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
+            <Link
+              href="/login"
+              className="hidden rounded-xl border border-[#e4e1d9] bg-white px-3.5 py-2 text-sm font-semibold text-[#0f223d] transition hover:bg-[#eceae3] sm:inline-flex"
+            >
+              Sign In
+            </Link>
             <Link
               href="/dashboard"
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f223d] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#1d3659]"
@@ -245,7 +258,7 @@ export default function LandingPage() {
         <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-4 px-4 text-xs text-[#5b6472] sm:flex-row sm:items-center sm:px-6 lg:px-8">
           <div className="flex items-center gap-2 font-semibold text-[#0f223d]">
             <MapPin className="h-4 w-4 text-[#d95d24]" />
-            ManilaPort Forwarding · Morrisville, NC ↔ Metro Manila &amp; Provincial PH
+            {brand.brandName} · {brand.footerAttribution}
           </div>
           <div className="flex flex-wrap items-center gap-4">
             <Link href="/dashboard" className="hover:text-[#0f223d]">
