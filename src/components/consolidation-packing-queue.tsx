@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ClipboardList, PackageCheck, ShieldAlert } from "lucide-react";
+import { ClipboardList, FileText, PackageCheck, Printer, ShieldAlert } from "lucide-react";
 import {
   calculateChargeableWeightLbs,
   formatMoney,
@@ -290,6 +291,22 @@ export function ConsolidationPackingQueue({
                       <div className="mt-1 font-semibold text-emerald-800">
                         Total weight saved: {con.savedWeightLbs.toFixed(2)} lbs
                         · Final Freight: {formatMoney(con.totalCents)}
+                      </div>
+                      <div className="mt-2.5 flex flex-wrap gap-2">
+                        <Link
+                          href={`/warehouse/labels/consolidation/${con.id}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#0f223d]/20 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0f223d] hover:bg-[#f2f0ea]"
+                        >
+                          <Printer className="h-3 w-3 text-[#d95d24]" />
+                          4×6&quot; Waybill
+                        </Link>
+                        <Link
+                          href={`/documents/invoice/${con.id}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#0f223d]/20 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0f223d] hover:bg-[#f2f0ea]"
+                        >
+                          <FileText className="h-3 w-3 text-[#0e7490]" />
+                          BOC Invoice
+                        </Link>
                       </div>
                     </div>
                   )}

@@ -1,4 +1,9 @@
-import { getActiveSessionContext, listParcelsForCustomer } from "@/lib/data/store";
+import {
+  getActiveSessionContext,
+  listParcelRequests,
+  listParcelsForCustomer,
+} from "@/lib/data/store";
+import { ParcelRequestsPanel } from "@/components/parcel-requests-panel";
 import { StorageGallery } from "@/components/storage-gallery";
 
 export const dynamic = "force-dynamic";
@@ -6,6 +11,7 @@ export const dynamic = "force-dynamic";
 export default async function StoragePage() {
   const session = await getActiveSessionContext();
   const parcels = listParcelsForCustomer(session.userId);
+  const requests = listParcelRequests(session.userId);
 
   return (
     <div className="space-y-6">
@@ -20,6 +26,11 @@ export default async function StoragePage() {
         </p>
       </div>
       <StorageGallery parcels={parcels} />
+      <ParcelRequestsPanel
+        parcels={parcels}
+        initialRequests={requests}
+        role={session.role}
+      />
     </div>
   );
 }

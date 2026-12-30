@@ -1,5 +1,6 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { DEFAULT_BRAND_CONFIG } from "@/config/brand";
 import "./globals.css";
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -15,9 +16,26 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "ManilaPort — US-to-Philippines Parcel Forwarding & Consolidation",
-  description:
-    "Shop any US store with your personal North Carolina suite address, consolidate packages with free 30-day storage, and ship via Air Express or Sea Cargo to the Philippines.",
+  title: {
+    default: `${DEFAULT_BRAND_CONFIG.brandName} — US-to-Philippines Parcel Forwarding & Consolidation`,
+    template: `%s | ${DEFAULT_BRAND_CONFIG.brandName}`,
+  },
+  description: `Shop any US store with your personal ${DEFAULT_BRAND_CONFIG.warehouse.city}, ${DEFAULT_BRAND_CONFIG.warehouse.state} suite address, consolidate packages with free ${DEFAULT_BRAND_CONFIG.freeStorageDays}-day storage, pay in USD or PHP QRPh, and ship via Air Express or Sea Cargo to the Philippines.`,
+  applicationName: DEFAULT_BRAND_CONFIG.brandName,
+  keywords: [
+    "US to Philippines parcel forwarding",
+    "package consolidation",
+    "balibkayan box",
+    "air express philippines",
+    "sea cargo philippines",
+    "buy for me US",
+  ],
+};
+
+export const viewport: Viewport = {
+  themeColor: DEFAULT_BRAND_CONFIG.primaryColorHex,
+  width: "device-width",
+  initialScale: 1,
 };
 
 export default function RootLayout({

@@ -21,11 +21,14 @@ export async function PATCH(
     );
   }
 
-  // Only staff/admin can mark purchased/arrived or override quote pricing
+  // Only staff/admin can send binding quotes, mark purchased/arrived, or override pricing
   if (
-    (parsed.data.action === "MARK_PURCHASED" ||
+    (parsed.data.action === "SEND_QUOTE" ||
+      parsed.data.action === "MARK_PURCHASED" ||
       parsed.data.action === "MARK_ARRIVED" ||
-      parsed.data.unitPriceCents !== undefined) &&
+      parsed.data.unitPriceCents !== undefined ||
+      parsed.data.usSalesTaxCents !== undefined ||
+      parsed.data.domesticShippingCents !== undefined) &&
     session.role === "customer"
   ) {
     return NextResponse.json(
@@ -39,6 +42,11 @@ export async function PATCH(
       id,
       action: parsed.data.action,
       unitPriceCents: parsed.data.unitPriceCents,
+      usSalesTaxCents: parsed.data.usSalesTaxCents,
+      domesticShippingCents: parsed.data.domesticShippingCents,
+      adminNotes: parsed.data.adminNotes,
+      merchantOrderNumber: parsed.data.merchantOrderNumber,
+      incomingTrackingNumber: parsed.data.incomingTrackingNumber,
       actorId: session.userId,
       actorRole: session.role,
     });
